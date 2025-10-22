@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FramePolls — UI Preview</title>
+
+  <!-- Tailwind CDN for quick preview -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* small helpers */
+    .frame {
+      width: 600px;
+      height: 600px;
+      border-radius: 1rem;
+      box-shadow: 0 10px 30px rgba(2,6,23,0.08);
+      background: white;
+      overflow: hidden;
+    }
+    .progress-outer { background: #E6EEF9; border-radius: 999px; height: 10px; overflow: hidden; }
+    .progress-inner { height: 100%; width: 0%; border-radius: 999px; transition: width 600ms cubic-bezier(.2,.9,.2,1); }
+    .line-clamp-2 { display: -webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .toast { position: fixed; right: 20px; bottom: 20px; padding: 10px 14px; background: #0ea5e9; color: white; border-radius: 8px; box-shadow: 0 6px 18px rgba(14,165,233,0.16); }
+    .muted { color: #6b7280; }
+    .btn { @apply px-3 py-1 rounded-md border; }
+    .btn-primary { background: #0ea5e9; color: white; border: none; }
+    .spin { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg) } }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+
+  <div class="w-full max-w-3xl space-y-6">
+
+    <!-- Top navigation (simulate routing) -->
+    <nav class="flex items-center justify-between mb-2">
+      <div class="flex items-center gap-4">
+        <div class="text-xl font-semibold">FramePolls</div>
+        <div class="flex items-center gap-2 text-sm text-muted">
+          <button id="nav-poll" class="px-2 py-1 rounded hover:bg-slate-100">Poll</button>
+          <button id="nav-create" class="px-2 py-1 rounded hover:bg-slate-100">Create</button>
+        </div>
+      </div>
+
+      <div class="text-sm muted">Preview — UI-only</div>
+    </nav>
+
+    <!-- Container for the 600x600 frame -->
+    <div id="app-container" class="flex items-center justify-center">
+      <!-- content is injected by JS -->
+    </div>
+
+  </div>
+
+  <!-- Toast area -->
+  <div id="toast-root" aria-live="polite"></div>
+
+<script>
+/* ---------------------------
+   Mock data + small router
+   --------------------------- */
+
+const state = {
+  page: 'poll', // 'poll' or 'create'
+  // sample poll
+  poll: {
+    id: 123,
+    question: 'Which Layer-2 will see the biggest developer growth this year?',
+    status: 'Active',
+    options: [
+      { id: 0, text: 'Base', votes: 42 },
+      { id: 1, text: 'ZK Rollups', votes: 28 },
+      { id: 2, text: 'Optimistic', votes: 10 }
+    ],
+  },
+  userVoteIndex: null,
+  pendingIndex: null,
+};
+
+/* Small toast helper */
+function toast(msg, ms=2000) {
+  const root = document.getElementById('toast-root');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(()=> el.remove(), ms);
+}
+
+/* ---------------------------
+   Core UI builders
+   --------------------------- */
+
+function renderApp() {
+  const container = document.getElementById('app-container');
+  container.innerHTML = '';
+  if (state.page === 'poll') {
+    container.appendChild(buildPollFrame());
+  } else {
+    container.appendChild(buildCreateFrame());
+  }
+}
+
+/* Build 600x600 frame wrapper */
+function frameWrapper(children) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'frame p-5';
+  wrapper.appendChild(children);
+  return wrapper;
+}
+
+/* Poll frame */
+function buildPollFrame() {
+  const root = document.createElement('div');
+  root.className = 'flex flex-col h-full';
+
+  // header
+  const header = document.createElement('header');
+  header.className = 'flex items-start justify-between';
+
+  const left = document.createElement('div');
+  left.className = 'flex-1';
+  const q = document.createElement('h1');
+  q.className = 'text-xl font-semibold leading-tight line-clamp-2';
+  q.textContent = state.poll.question;
+  left.appendChild(q);
+
+  const meta = document.createElement('div');
+  meta.className = 'mt-2 flex items-center gap-3 text-sm muted';
+  const statusBadge = document.createElement('span');
+  statusBadge.className = 'px-2 py-1 text-xs rounded-md bg-blue-50 text-blue-600';
+  statusBadge.textContent = state.poll.status;
+  meta.appendChild(statusBadge);
+  const total = document.createElement('span');
+  total.className = 'text-xs';
+  total.textContent = `${totalVotes(state.poll)} votes`;
+  meta.appendChild(total);
+
+  const sec = document.createElement('span');
+  sec.className = 'text-xs ml-2 flex items-center gap-1';
+  sec.title = 'Results secured on Base';
+  sec.innerHTML = '🔒 <span class="underline">On-Chain</span>';
+  meta.appendChild(sec);
+
+  left.appendChild(meta);
+  header.appendChild(left);
+  root.appendChild(header);
+
+  // main options
+  const main = document.createElement('main');
+  main.className = 'flex-1 flex flex-col gap-3 mt-4 overflow-auto';
+
+  state.poll.options.forEach((opt, i) => {
+    const percent = percentFor(opt, state.poll);
+    const btn = document.createElement('button');
+    btn.disabled = (state.userVoteIndex !== null) || (state.pendingIndex !== null) || state.poll.status !== 'Active';
+    btn.className = `w-full p-3 rounded-lg border transition-shadow flex items-center gap-3 text-left ${state.userVoteIndex===i ? 'border-green-500 shadow-[0_0_0_4px_rgba(16,185,129,0.06)]' : 'border-gray-200'} ${state.pendingIndex===i ? 'opacity-80 cursor-wait' : 'hover:shadow-md'}`;
+
+    // left area
+    const leftA = document.createElement('div');
+    leftA.className = 'flex-1';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'flex items-center justify-between';
+    const optText = document.createElement('div');
+    optText.className = 'text-sm font-medium';
+    optText.textContent = opt.text;
+    const count = document.createElement('div');
+    count.className = 'text-sm muted';
+    count.textContent = `${opt.votes} (${percent.toFixed(1)}%)`;
+    topRow.appendChild(optText);
+    topRow.appendChild(count);
+
+    leftA.appendChild(topRow);
+
+    const progWrap = document.createElement('div');
+    progWrap.className = 'mt-2';
+    const progOuter = document.createElement('div');
+    progOuter.className = 'progress-outer';
+    const progInner = document.createElement('div');
+    progInner.className = 'progress-inner';
+    progInner.style.background = '#0ea5e9';
+    progInner.style.width = percent + '%';
+    progOuter.appendChild(progInner);
+    progWrap.appendChild(progOuter);
+    leftA.appendChild(progWrap);
+
+    btn.appendChild(leftA);
+
+    // right area (icon)
+    const rightA = document.createElement('div');
+    rightA.className = 'w-10 flex items-center justify-center';
+    if (state.userVoteIndex === i) {
+      rightA.innerHTML = checkIcon();
+    } else if (state.pendingIndex === i) {
+      rightA.innerHTML = '<svg class="spin h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><circle cx="12" cy="12" r="10" stroke-linecap="round"/></svg>';
+    }
+    btn.appendChild(rightA);
+
+    btn.addEventListener('click', async () => {
+      handleVote(i, progInner, count);
+    });
+
+    main.appendChild(btn);
+  });
+
+  root.appendChild(main);
+
+  // footer
+  const footer = document.createElement('footer');
+  footer.className = 'flex items-center justify-between mt-4';
+
+  const leftF = document.createElement('div');
+  const createLink = document.createElement('a');
+  createLink.href = '#/create';
+  createLink.textContent = 'Create Your Poll';
+  createLink.className = 'text-sm underline';
+  createLink.addEventListener('click', (e)=>{ e.preventDefault(); navigateTo('create'); });
+  leftF.appendChild(createLink);
+
+  footer.appendChild(leftF);
+
+  const rightF = document.createElement('div');
+  rightF.className = 'flex items-center gap-2';
+  const shareBtn = document.createElement('button');
+  shareBtn.className = 'text-sm px-3 py-1 rounded-md border';
+  shareBtn.textContent = 'Share';
+  shareBtn.addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}#/poll/${state.poll.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Copied poll Frame URL to clipboard');
+    } catch(e){
+      prompt('Copy this URL', url);
+    }
+  });
+  rightF.appendChild(shareBtn);
+
+  footer.appendChild(rightF);
+  root.appendChild(footer);
+
+  return frameWrapper(root);
+}
+
+/* Create frame */
+function buildCreateFrame() {
+  const root = document.createElement('div');
+  root.className = 'flex flex-col h-full';
+
+  const heading = document.createElement('h2');
+  heading.className = 'text-lg font-semibold';
+  heading.textContent = 'Create a Poll';
+  root.appendChild(heading);
+
+  const card = document.createElement('div');
+  card.className = 'mt-4 space-y-4 flex-1';
+
+  // question
+  const qWrap = document.createElement('div');
+  const qLabel = document.createElement('label'); qLabel.className='block text-sm font-medium'; qLabel.textContent='Question';
+  const qInput = document.createElement('input'); qInput.maxLength = 200; qInput.className='mt-1 block w-full rounded-md border p-2'; qInput.placeholder='e.g. Which Layer-2 will grow fastest?';
+  qInput.addEventListener('input', ()=> charCounter.textContent = `${qInput.value.length}/200`);
+  const charCounter = document.createElement('div'); charCounter.className='text-xs muted mt-1'; charCounter.textContent = '0/200';
+  qWrap.appendChild(qLabel); qWrap.appendChild(qInput); qWrap.appendChild(charCounter);
+
+  card.appendChild(qWrap);
+
+  // options
+  const optWrap = document.createElement('div');
+  const optLabel = document.createElement('label'); optLabel.className='block text-sm font-medium'; optLabel.textContent='Options';
+  optWrap.appendChild(optLabel);
+
+  const list = document.createElement('div'); list.className='mt-2 space-y-2';
+  optWrap.appendChild(list);
+
+  // helper: render options based on a local array
+  const localOptions = ['', ''];
+  function renderOptions() {
+    list.innerHTML = '';
+    localOptions.forEach((val, i) => {
+      const row = document.createElement('div'); row.className='flex items-center gap-2';
+      const input = document.createElement('input');
+      input.value = val;
+      input.placeholder = `Option ${i+1}`;
+      input.className = 'flex-1 rounded-md border p-2';
+      input.addEventListener('input', (e)=> localOptions[i] = e.target.value);
+      row.appendChild(input);
+      if (localOptions.length > 2) {
+        const del = document.createElement('button');
+        del.className = 'px-2 py-1 rounded-md border';
+        del.textContent = 'X';
+        del.addEventListener('click', ()=> { localOptions.splice(i,1); renderOptions(); });
+        row.appendChild(del);
+      }
+      list.appendChild(row);
+    });
+  }
+  renderOptions();
+
+  const addBtn = document.createElement('button');
+  addBtn.className = 'mt-2 px-3 py-1 rounded-md border';
+  addBtn.textContent = 'Add Option';
+  addBtn.addEventListener('click', ()=> {
+    if (localOptions.length >= 5) { toast('Max 5 options'); return; }
+    localOptions.push('');
+    renderOptions();
+  });
+
+  optWrap.appendChild(addBtn);
+  card.appendChild(optWrap);
+
+  // create button
+  const createWrap = document.createElement('div');
+  const createBtn = document.createElement('button');
+  createBtn.className = 'px-4 py-2 rounded-md bg-blue-600 text-white';
+  createBtn.textContent = 'Create Poll & Generate Frame';
+  createBtn.addEventListener('click', async ()=>{
+    createBtn.disabled = true; createBtn.textContent = 'Creating…';
+    // fake delay to simulate on-chain
+    await new Promise(r=>setTimeout(r,900));
+    const id = Math.floor(Math.random()*1000000);
+    const url = `${location.origin}${location.pathname}#/poll/${id}`;
+    generatedUrl.value = url;
+    previewImg.src = generatePreviewDataURL(qInput.value || 'Untitled poll', localOptions);
+    shareText.textContent = `Just created a poll on FramePolls! Vote here: ${url}`;
+    toast('Poll created — preview below');
+    // also update main state to show new poll if user clicks Poll nav
+    state.poll = {
+      id,
+      question: qInput.value || 'Untitled poll',
+      status: 'Active',
+      options: localOptions.map((t,i)=> ({ id:i, text: t || `Option ${i+1}`, votes: 0 }))
+    };
+    createBtn.disabled = false; createBtn.textContent = 'Create Poll & Generate Frame';
+  });
+
+  createWrap.appendChild(createBtn);
+  card.appendChild(createWrap);
+
+  // result box
+  const resultBox = document.createElement('div'); resultBox.className = 'mt-4 p-3 border rounded-md';
+  const label = document.createElement('div'); label.className='text-sm'; label.textContent = 'Your Frame URL';
+  const urlRow = document.createElement('div'); urlRow.className='mt-2 flex gap-2';
+  const generatedUrl = document.createElement('input'); generatedUrl.className='flex-1 rounded-md border p-2'; generatedUrl.readOnly = true;
+  const copyBtn = document.createElement('button'); copyBtn.className='px-3 py-1 border rounded-md'; copyBtn.textContent = 'Copy';
+  copyBtn.addEventListener('click', async ()=> {
+    if (!generatedUrl.value) return toast('Nothing to copy');
+    try { await navigator.clipboard.writeText(generatedUrl.value); toast('Copied!'); } catch { prompt('Copy this URL', generatedUrl.value); }
+  });
+  urlRow.appendChild(generatedUrl); urlRow.appendChild(copyBtn);
+  resultBox.appendChild(label); resultBox.appendChild(urlRow);
+
+  // preview & share text
+  const previewLabel = document.createElement('div'); previewLabel.className='mt-3 text-sm font-medium'; previewLabel.textContent = 'Share text';
+  const shareText = document.createElement('textarea'); shareText.readOnly = true; shareText.className='w-full mt-2 rounded-md border p-2'; shareText.rows = 3;
+  const previewImg = document.createElement('img'); previewImg.className = 'mt-3 border rounded-md'; previewImg.style.width = '120px'; previewImg.style.height = '120px'; previewImg.alt = 'frame preview';
+
+  resultBox.appendChild(previewLabel); resultBox.appendChild(shareText); resultBox.appendChild(previewImg);
+
+  card.appendChild(resultBox);
+  root.appendChild(card);
+
+  return frameWrapper(root);
+}
+
+/* ---------------------------
+   Helpers & event handlers
+   --------------------------- */
+
+function percentFor(opt, poll) {
+  const total = totalVotes(poll);
+  if (total === 0) return 0;
+  return (opt.votes / total) * 100;
+}
+function totalVotes(poll) { return poll.options.reduce((s,o)=>s+o.votes, 0); }
+
+/* Simulate vote flow with pending state and optimistic UI update */
+async function handleVote(index, progInnerEl, countEl) {
+  if (state.userVoteIndex !== null || state.pendingIndex !== null) return;
+  // if poll id in URL is different than current sample, adapt sample
+  state.pendingIndex = index;
+  renderApp(); // show spinner
+  // simulate transaction submit delay
+  await new Promise(r=>setTimeout(r, 900));
+
+  // optimistic UI update: increment chosen option
+  state.poll.options[index].votes += 1;
+  state.userVoteIndex = index;
+  state.pendingIndex = null;
+
+  // animate bar width change for all options
+  requestAnimationFrame(()=> {
+    const totals = totalVotes(state.poll);
+    // find all progress-inner elements and update widths
+    document.querySelectorAll('.progress-inner').forEach((el,i)=>{
+      const opt = state.poll.options[i];
+      const newPct = totals === 0 ? 0 : (opt.votes / totals) * 100;
+      el.style.width = newPct + '%';
+    });
+    // update counts (the buildPollFrame sets them, but update in case)
+    document.querySelectorAll('button').forEach(btn => {
+      // no-op
+    });
+  });
+
+  renderApp();
+  toast('Vote recorded — tx confirmed (simulated)');
+}
+
+/* crude preview image generator (returns data URL) */
+function generatePreviewDataURL(question, options) {
+  const c = document.createElement('canvas');
+  c.width = 600; c.height = 600;
+  const ctx = c.getContext('2d');
+  // background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0,0,c.width,c.height);
+  // header
+  ctx.fillStyle = '#0ea5e9';
+  ctx.fillRect(0,0,c.width,120);
+  ctx.fillStyle = '#fff';
+  ctx.font = '24px Inter, system-ui, sans-serif';
+  wrapText(ctx, question, 24, 40, 540, 28);
+  // options preview
+  ctx.fillStyle = '#111827';
+  ctx.font = '18px Inter, system-ui, sans-serif';
+  options.slice(0,3).forEach((o,i)=>{
+    ctx.fillText(`• ${o || 'Option ' + (i+1)}`, 40, 180 + i*36);
+  });
+  return c.toDataURL('image/png');
+}
+function wrapText(ctx, text, fontSize, x, y, maxWidth) {
+  const words = text.split(' ');
+  let line = '';
+  ctx.font = `${fontSize}px Inter, system-ui, sans-serif`;
+  for (let n = 0; n < words.length; n++) {
+    const testLine = line + words[n] + ' ';
+    const metrics = ctx.measureText(testLine);
+    const testWidth = metrics.width;
+    if (testWidth > maxWidth && n > 0) {
+      ctx.fillText(line, x, y);
+      line = words[n] + ' ';
+      y += fontSize + 6;
+    } else {
+      line = testLine;
+    }
+  }
+  ctx.fillText(line, x, y);
+}
+
+/* tiny check icon svg */
+function checkIcon() {
+  return '<svg class="h-5 w-5 text-green-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+}
+
+/* ---------------------------
+   Routing + nav wiring
+   --------------------------- */
+
+function navigateTo(page) {
+  state.page = page;
+  renderApp();
+  location.hash = page === 'poll' ? `#/poll/${state.poll.id}` : '#/create';
+}
+
+document.getElementById('nav-poll').addEventListener('click', ()=> navigateTo('poll'));
+document.getElementById('nav-create').addEventListener('click', ()=> navigateTo('create'));
+
+/* Initial render and hash handling */
+function handleHash() {
+  const h = location.hash;
+  if (h.startsWith('#/create')) navigateTo('create');
+  else if (h.startsWith('#/poll')) {
+    // try parse id from hash
+    const parts = h.split('/');
+    const id = parts[2] ? parseInt(parts[2]) : null;
+    if (id) {
+      // if id differs from sample, create a sample poll with same id for demo
+      if (id !== state.poll.id) {
+        state.poll = {
+          id,
+          question: state.poll.question,
+          status: 'Active',
+          options: state.poll.options.map((o,i)=> ({ id:i, text:o.text, votes: o.votes }))
+        };
+      }
+    }
+    navigateTo('poll');
+  } else {
+    navigateTo('poll');
+  }
+}
+window.addEventListener('hashchange', handleHash);
+handleHash();
+
+</script>
+</body>
+</html>
